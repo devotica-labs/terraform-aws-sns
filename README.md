@@ -90,8 +90,181 @@ make readme    # regenerate the terraform-docs block below
 ```
 
 <!-- BEGIN_TF_DOCS -->
-<!-- terraform-docs regenerates this block via `make readme` / CI. Inputs and
-     outputs are documented in variables.tf and outputs.tf. -->
+
+
+## Usage
+
+### Basic
+
+```hcl
+# ---------------------------------------------------------------------------
+# Provider block — CI-friendly skip flags + non-AWS-shaped placeholder creds.
+# ---------------------------------------------------------------------------
+provider "aws" {
+  region                      = "ap-south-1"
+  access_key                  = "not-a-real-aws-key"
+  secret_key                  = "not-a-real-aws-secret"
+  skip_credentials_validation = true
+  skip_metadata_api_check     = true
+  skip_requesting_account_id  = true
+}
+
+# Uses local path during development.
+# Change to Registry source after first release:
+#   source  = "devotica-labs/sns/aws"
+#   version = "~> 0.1"
+
+module "sns" {
+  source = "../.."
+
+  # Topic name composes to: dvtca-sandbox-alerts
+  namespace = "dvtca"
+  stage     = "sandbox"
+  name      = "alerts"
+
+  # Fintech default covers encryption: the AWS-managed alias/aws/sns key.
+
+  # A single HTTPS subscription (endpoint is confirmed out of band by SNS).
+  subscriptions = {
+    ops = {
+      protocol = "https"
+      endpoint = "https://ops.example.com/sns/webhook"
+    }
+  }
+
+  tags = {
+    Environment = "sandbox"
+    Project     = "terraform-aws-sns"
+    Owner       = "platform@devotica.com"
+    CostCenter  = "PLATFORM-OSS"
+    ManagedBy   = "Terraform"
+    Repo        = "https://github.com/devotica-labs/terraform-aws-sns"
+  }
+}
+```
+
+### Complete
+
+```hcl
+# ---------------------------------------------------------------------------
+# Provider block — CI-friendly skip flags + non-AWS-shaped placeholder creds.
+# ---------------------------------------------------------------------------
+provider "aws" {
+  region                      = "ap-south-1"
+  access_key                  = "not-a-real-aws-key"
+  secret_key                  = "not-a-real-aws-secret"
+  skip_credentials_validation = true
+  skip_metadata_api_check     = true
+  skip_requesting_account_id  = true
+}
+
+# A FIFO topic for ordered, deduplicated payment events: encrypted with a
+# customer-managed KMS key, fanned out to an email address and an SQS queue, and
+# guarded by an access policy that grants publish to a producer role while
+# denying any non-TLS access.
+module "sns" {
+  source = "../.."
+
+  namespace = "dvtca"
+  stage     = "prod"
+  name      = "payment-events"
+
+  # FIFO ordering with content-based deduplication (topic name → *.fifo).
+  fifo_topic                  = true
+  content_based_deduplication = true
+
+  # Customer-managed key instead of the AWS-managed alias/aws/sns key.
+  kms_master_key_id = "arn:aws:kms:ap-south-1:111122223333:key/00000000-0000-0000-0000-000000000000"
+
+  # Retry/backoff behaviour for HTTP/S delivery.
+  delivery_policy = jsonencode({
+    http = {
+      defaultHealthyRetryPolicy = {
+        minDelayTarget     = 20
+        maxDelayTarget     = 20
+        numRetries         = 3
+        numMaxDelayRetries = 0
+        numNoDelayRetries  = 0
+        numMinDelayRetries = 0
+        backoffFunction    = "linear"
+      }
+      disableSubscriptionOverrides = false
+    }
+  })
+
+  # Fan-out to an ops mailbox and a downstream SQS queue.
+  subscriptions = {
+    finance-ops = {
+      protocol = "email"
+      endpoint = "payments-ops@devotica.com"
+    }
+    ledger-queue = {
+      protocol = "sqs"
+      endpoint = "arn:aws:sqs:ap-south-1:111122223333:ledger-events.fifo"
+    }
+  }
+
+  # Only the payments API role may publish; everything must be over TLS.
+  policy_principals = ["arn:aws:iam::111122223333:role/payments-api"]
+
+  tags = {
+    Environment = "prod"
+    Project     = "terraform-aws-sns"
+    Owner       = "platform@devotica.com"
+    CostCenter  = "PLATFORM-OSS"
+    ManagedBy   = "Terraform"
+    Repo        = "https://github.com/devotica-labs/terraform-aws-sns"
+  }
+}
+```
+
+## Requirements
+
+| Name | Version |
+|------|---------|
+| <a name="requirement_terraform"></a> [terraform](#requirement\_terraform) | >= 1.7.0, < 2.0.0 |
+| <a name="requirement_aws"></a> [aws](#requirement\_aws) | ~> 6.44 |
+## Providers
+
+| Name | Version |
+|------|---------|
+| <a name="provider_aws"></a> [aws](#provider\_aws) | ~> 6.44 |
+## Resources
+
+| Name | Type |
+|------|------|
+| [aws_sns_topic.this](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/sns_topic) | resource |
+| [aws_sns_topic_policy.this](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/sns_topic_policy) | resource |
+| [aws_sns_topic_subscription.this](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/sns_topic_subscription) | resource |
+## Inputs
+
+| Name | Description | Type | Default | Required |
+|------|-------------|------|---------|:--------:|
+| <a name="input_attributes"></a> [attributes](#input\_attributes) | Additional attributes appended to the id (e.g. ["workers"]). | `list(string)` | `[]` | no |
+| <a name="input_content_based_deduplication"></a> [content\_based\_deduplication](#input\_content\_based\_deduplication) | Enable content-based deduplication. Applies only to FIFO topics (ignored when fifo\_topic = false). | `bool` | `true` | no |
+| <a name="input_delimiter"></a> [delimiter](#input\_delimiter) | Delimiter joining the id segments. | `string` | `"-"` | no |
+| <a name="input_delivery_policy"></a> [delivery\_policy](#input\_delivery\_policy) | The SNS delivery policy as JSON (retry/throttle behaviour for HTTP/S subscriptions). Null uses the SNS defaults. | `string` | `null` | no |
+| <a name="input_enabled"></a> [enabled](#input\_enabled) | Set to false to make this module a no-op (create nothing). | `bool` | `true` | no |
+| <a name="input_environment"></a> [environment](#input\_environment) | Environment segment (e.g. a short region code). | `string` | `null` | no |
+| <a name="input_fifo_topic"></a> [fifo\_topic](#input\_fifo\_topic) | Create a FIFO (first-in-first-out) topic. The topic name gets the required .fifo suffix and content-based deduplication is enabled by default. | `bool` | `false` | no |
+| <a name="input_id_length_limit"></a> [id\_length\_limit](#input\_id\_length\_limit) | Truncate the composed id to at most this many characters. 0 means no limit. | `number` | `0` | no |
+| <a name="input_kms_master_key_id"></a> [kms\_master\_key\_id](#input\_kms\_master\_key\_id) | KMS key id/alias/ARN for server-side encryption. Defaults to the AWS-managed alias/aws/sns key so topics are encrypted out of the box; supply a CMK id/ARN for a customer-managed key, or null to disable encryption. | `string` | `"alias/aws/sns"` | no |
+| <a name="input_label_order"></a> [label\_order](#input\_label\_order) | Order of the label segments used to build the id. Allowed keys: namespace, environment, stage, name, attributes. | `list(string)` | <pre>[<br/>  "namespace",<br/>  "environment",<br/>  "stage",<br/>  "name",<br/>  "attributes"<br/>]</pre> | no |
+| <a name="input_label_value_case"></a> [label\_value\_case](#input\_label\_value\_case) | Case applied to the composed id: lower, upper, or none. | `string` | `"lower"` | no |
+| <a name="input_name"></a> [name](#input\_name) | Solution / base name (e.g. "app"). | `string` | `null` | no |
+| <a name="input_namespace"></a> [namespace](#input\_namespace) | Namespace / org prefix (e.g. "dvtca"). | `string` | `null` | no |
+| <a name="input_policy_principals"></a> [policy\_principals](#input\_policy\_principals) | IAM principal ARNs granted sns:Publish via the topic policy. When non-empty a policy is attached that grants publish to these principals and denies all non-TLS (aws:SecureTransport = false) access. Empty (default) attaches no policy. | `list(string)` | `[]` | no |
+| <a name="input_regex_replace_chars"></a> [regex\_replace\_chars](#input\_regex\_replace\_chars) | Regex (in /.../ form) of characters stripped from each id segment. | `string` | `"/[^-a-zA-Z0-9]/"` | no |
+| <a name="input_stage"></a> [stage](#input\_stage) | Stage / account segment (e.g. "prod"). | `string` | `null` | no |
+| <a name="input_subscriptions"></a> [subscriptions](#input\_subscriptions) | Map of subscription key → { protocol, endpoint }. Protocol is one of sqs, lambda, sms, application, https, email, email-json, firehose. The endpoint shape depends on the protocol (e.g. an ARN for sqs/lambda, a URL for https, an address for email). | <pre>map(object({<br/>    protocol = string<br/>    endpoint = string<br/>  }))</pre> | `{}` | no |
+| <a name="input_tags"></a> [tags](#input\_tags) | Additional tags merged onto every taggable resource. | `map(string)` | `{}` | no |
+## Outputs
+
+| Name | Description |
+|------|-------------|
+| <a name="output_subscription_arns"></a> [subscription\_arns](#output\_subscription\_arns) | Map of subscription key → subscription ARN. |
+| <a name="output_topic_arn"></a> [topic\_arn](#output\_topic\_arn) | ARN of the SNS topic (null when the module is disabled). |
+| <a name="output_topic_name"></a> [topic\_name](#output\_topic\_name) | Name of the SNS topic, including the .fifo suffix for FIFO topics (null when the module is disabled). |
 <!-- END_TF_DOCS -->
 
 ## License
